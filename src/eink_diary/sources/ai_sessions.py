@@ -13,8 +13,10 @@ export 改动）。本源用 frontmatter 的 `date` + turn 的 `HH:MM` 组合出
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import re
+import signal
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +29,33 @@ _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _TURN_RE = re.compile(
     r"^## (User|Assistant)(?: \[(\d{2}):(\d{2})\])?\s*$", re.MULTILINE
 )
+logger = logging.getLogger(__name__)
+
+
+def _run_fast_export(cmd: list[str], repo: Path, timeout: int) -> str:
+    try:
+        with subprocess.Popen(
+            cmd, cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as proc:
+            try:
+                status = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                reason = f"timed out after {timeout}s"
+            else:
+                if status == 0:
+                    return "ai_sessions exported via sync_diary_sessions.sh (fast)"
+                reason = f"exited with status {status}"
+    except OSError:
+        reason = "could not start"
+    note = f"AI sessions fast export {reason}; using available archive"
+    logger.warning(note)
+    return note
 
 
 def _auto_export_enabled() -> bool:
@@ -44,11 +73,15 @@ def export_ai_sessions(repo_dir: str | None) -> str | None:
         return None
 
     repo = Path(repo_dir)
+    fast_script = repo / "sync_diary_sessions.sh"
+    if fast_script.is_file():
+        timeout = int(os.environ.get("DIARY_AI_SESSIONS_EXPORT_TIMEOUT", "90"))
+        return _run_fast_export(["bash", str(fast_script.resolve())], repo, timeout)
     script = repo / "sync_sessions.sh"
     if not script.is_file():
         return None
-
     timeout = int(os.environ.get("DIARY_AI_SESSIONS_EXPORT_TIMEOUT", "300"))
+
     cmd = ["bash", str(script)]
 
     try:
