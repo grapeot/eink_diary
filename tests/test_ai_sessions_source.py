@@ -163,3 +163,30 @@ def test_export_ai_sessions_reports_timeout_separately(tmp_path, monkeypatch):
         assert "sync_sessions.sh" in str(exc)
     else:
         raise AssertionError("expected export timeout")
+
+
+def test_export_prefers_fast_entrypoint_and_does_not_retry_legacy(tmp_path, caplog):
+    legacy = tmp_path / "sync_sessions.sh"
+    legacy.write_text("touch legacy-ran\n", encoding="utf-8")
+    fast = tmp_path / "sync_diary_sessions.sh"
+    fast.write_text("touch fast-ran\n", encoding="utf-8")
+    assert export_ai_sessions(str(tmp_path)) == "ai_sessions exported via sync_diary_sessions.sh (fast)"
+    assert (tmp_path / "fast-ran").exists()
+    fast.write_text("exit 9\n", encoding="utf-8")
+    assert "using available archive" in export_ai_sessions(str(tmp_path))
+    assert "status 9" in caplog.text
+    assert not (tmp_path / "legacy-ran").exists()
+
+
+def test_fast_timeout_stops_export_descendants(tmp_path, monkeypatch):
+    import sys
+    import shlex
+    import time
+
+    fast = tmp_path / "sync_diary_sessions.sh"
+    child = "from pathlib import Path; import time; time.sleep(1.5); Path('escaped').touch()"
+    fast.write_text(f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} &\nwait\n", encoding="utf-8")
+    monkeypatch.setenv("DIARY_AI_SESSIONS_EXPORT_TIMEOUT", "1")
+    assert "timed out after 1s; using available archive" in export_ai_sessions(str(tmp_path))
+    time.sleep(0.75)
+    assert not (tmp_path / "escaped").exists()

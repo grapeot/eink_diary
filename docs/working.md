@@ -112,6 +112,8 @@
 
 ## Lessons Learned
 
+- Archives can expose `sync_diary_sessions.sh` for a bounded recent-session refresh. If it fails or times out, the diary keeps using the available archive and records the degraded refresh in the run manifest instead of retrying the full export. Archives without the new entrypoint retain the legacy sync behavior.
+
 - HTTP 客户端超时限制连接与读写等阶段的等待，并非整次调用的严格墙钟截止。退避等待与重复合成同样占用时间，仍需保留外层保护。120 秒是参考近期 11 次成功合成（24–59 秒）设定的初始经验阈值，后续配合阶段耗时日志调整；不要让内层单次等待超过外层总预算。
 - **reasoning 模型的响应要检查 content 是否为空**：SGLang 上的 Qwen 3.8 27B 默认开 thinking，最终答案在 `content`、thinking 在 `reasoning_content`（OpenAI python SDK 把未知字段保留为属性，可直接读）。截断或模板异常时 `content` 可能为空，旧代码 `.content.strip()` 会静默产出假 prompt。守卫策略：仅在 `finish_reason=stop` 时采信 `reasoning_content`（thinking 全文不是画面描述），否则 fail loud。换 LLM 后端时先打一个最小 chat completion 看响应字段结构，别假设和上一个 provider 一样。
 - Multiple exporters must not share one incremental state file: an older writer can advance the cursor and permanently prevent the canonical exporter from enriching those sessions.
