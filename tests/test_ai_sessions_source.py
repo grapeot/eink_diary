@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
+from eink_diary.collector import build_sources
+from eink_diary.config import Config
 from eink_diary.sources.ai_sessions import AiSessionsSource, export_ai_sessions
 
 FAKE_SESSION = '''---
@@ -190,3 +194,108 @@ def test_fast_timeout_stops_export_descendants(tmp_path, monkeypatch):
     assert "timed out after 1s; using available archive" in export_ai_sessions(str(tmp_path))
     time.sleep(0.75)
     assert not (tmp_path / "escaped").exists()
+
+
+# ── 剔除自动化内容，只留人说的话 ──────────────────────────────
+
+
+def _session(title: str, *turns: str) -> str:
+    body = "".join(f"## User [09:{i:02d}]\n\n{t}\n\n" for i, t in enumerate(turns))
+    return f'---\nsource: opencode\ntitle: "{title}"\ndate: "2026-06-06"\n---\n\n{body}'
+
+
+def _collect_window(tmp_path, content: str, **kwargs):
+    src = AiSessionsSource(_setup_repo(tmp_path, {"opencode/s.md": content}), **kwargs)
+    result = src.collect(datetime(2026, 6, 6, 8, 0), datetime(2026, 6, 6, 10, 0))
+    return [s.text for s in result.snippets], result.excluded
+
+
+def test_subagent_session_is_dropped_entirely(tmp_path):
+    content = _session("Shard 01 (@worker subagent)", "process shard", "recheck shard")
+    assert _collect_window(tmp_path, content) == ([], 2)
+
+
+def test_title_only_mentioning_subagents_is_kept(tmp_path):
+    content = _session("Discuss subagent routing", "怎么分配 subagent？")
+    assert _collect_window(tmp_path, content) == (["怎么分配 subagent？"], 0)
+
+
+def test_automated_session_drops_prompt_but_keeps_human_followup(tmp_path):
+    content = _session("nightly_job 0606", "You run the nightly job.", "为什么失败了？重试一下")
+    assert _collect_window(tmp_path, content, automated_title_regex="nightly_job ") == (
+        ["为什么失败了？重试一下"], 1,
+    )
+
+
+def test_title_regex_matches_only_at_start(tmp_path):
+    content = _session("调研 nightly_job 的模型", "看一下 nightly_job 用的模型")
+    texts, excluded = _collect_window(
+        tmp_path, content, automated_title_regex="nightly_job "
+    )
+    assert (len(texts), excluded) == (1, 0)
+
+
+def test_recurring_prompt_and_injected_turns_are_dropped(tmp_path):
+    content = _session(
+        "人工会话",
+        "帮我查一下",
+        '<task id="x" state="completed"> done',
+        "<task-notification> done",
+        "[Image: original 100x100, displayed at 50x50.]",
+        "POLL: check again",
+        "好的，就这么改",
+    )
+    assert _collect_window(tmp_path, content, automated_turn_regex="POLL:") == (
+        ["帮我查一下", "好的，就这么改"], 4,
+    )
+
+
+def test_excluded_counts_only_turns_inside_window(tmp_path):
+    content = _session("Shard (@worker subagent)", "a").replace("[09:00]", "[15:00]")
+    assert _collect_window(tmp_path, content) == ([], 0)
+
+
+@pytest.mark.parametrize("pattern", ["nightly_job |", "a||b", "("])
+@pytest.mark.parametrize(
+    ("argument", "variable"),
+    [
+        ("automated_title_regex", "DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX"),
+        ("automated_turn_regex", "DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX"),
+    ],
+)
+def test_broken_rule_is_rejected_by_name(argument, variable, pattern):
+    with pytest.raises(ValueError, match=variable):
+        AiSessionsSource("/fake", **{argument: pattern})
+
+
+@pytest.mark.parametrize(
+    "injected",
+    [
+        "<system-reminder>x</system-reminder>",
+        "<command-name>/model</command-name>",
+        "<local-command-stdout>ok</local-command-stdout>",
+        "[Image: source: /tmp/a.png]",
+        "[Request interrupted by user]",
+        "[Cross-session delivery notice] x",
+        "This session is being continued from a previous conversation that ran out",
+        "Base directory for this skill: /tmp/skill",
+        "Continue if you have next steps, or stop and ask for clarification if unsure",
+    ],
+)
+def test_builtin_injected_shapes_are_dropped(tmp_path, injected):
+    assert _collect_window(tmp_path, _session("chat", "hi", injected)) == (["hi"], 1)
+
+
+def test_rules_flow_from_env_to_source(tmp_path, monkeypatch):
+    repo = _setup_repo(
+        tmp_path, {"opencode/s.md": _session("JOB 1", "prompt", "POLL again", "人说的话")}
+    )
+    for name in ("DIARY_WECHAT_MSG_DIR", "DIARY_RESEND_SKILL_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DIARY_AI_SESSIONS_REPO", repo)
+    monkeypatch.setenv("DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX", "JOB ")
+    monkeypatch.setenv("DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX", "POLL ")
+    result = build_sources(Config.from_env())["ai_sessions"].collect(
+        datetime(2026, 6, 6, 8, 0), datetime(2026, 6, 6, 10, 0)
+    )
+    assert ([s.text for s in result.snippets], result.excluded) == (["人说的话"], 2)

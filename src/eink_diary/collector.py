@@ -34,7 +34,11 @@ def build_sources(config: Config) -> dict[str, object]:
     if "wechat" in available:
         built["wechat"] = WechatSource(config.wechat_msg_dir)
     if "ai_sessions" in available:
-        built["ai_sessions"] = AiSessionsSource(config.ai_sessions_repo)
+        built["ai_sessions"] = AiSessionsSource(
+            config.ai_sessions_repo,
+            automated_title_regex=config.ai_sessions_automated_title_regex,
+            automated_turn_regex=config.ai_sessions_automated_turn_regex,
+        )
     return built
 
 

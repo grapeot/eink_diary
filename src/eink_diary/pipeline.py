@@ -120,6 +120,7 @@ def _source_summary(results) -> list[dict]:
             "name": r.name,
             "available": r.available,
             "count": len(r.snippets),
+            "excluded": r.excluded,
             "error": r.error,
         }
         for r in results

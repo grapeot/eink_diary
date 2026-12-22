@@ -36,6 +36,8 @@ class SourceResult:
     snippets: list[ContextSnippet] = field(default_factory=list)
     available: bool = True
     error: str = ""
+    # 窗口内因判定为自动化内容而剔除的条数，写进 manifest 供排查
+    excluded: int = 0
 
 
 class Source:

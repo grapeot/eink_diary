@@ -2,6 +2,20 @@
 
 ## Changelog
 
+### 2026-12-22
+
+- AI sessions 源只留人说的话。此前子 agent 分片、定时任务提示词、后台任务回执全部以 User turn 进入素材，抽查 50 小时窗口 17,154 条里只有 115 条不是自动化内容。
+- 三层规则：子 agent 会话整场跳过；标题命中 `DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX` 的会话只去掉首条提示词，保留人后来插入的话；工具注入的 turn 和命中 `DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX` 的 turn 跳过。通用形态写在代码里，具体任务名放 `.env`。
+- manifest 的 sources 增加 `excluded`，记录窗口内剔除条数。
+- 规则写错（非法正则，或多余的 `|` 导致匹配所有内容）时直接报错并指出变量名。
+- 验证：全套测试通过；真实窗口 12-21 12:00–14:00 从 276 条降到 8 条，judge LLM 正常产出单一瞬间画面描述（未出图、未推屏）。
+
+### 2026-11-12
+
+- 手动重刷 `2026-11-12/1000` 期：原 synthesize 误解了素材里一个有歧义的词，画出的场景不自然。改写 prompt 后重新出图、推送 Pi、替换归档 image/prompt/manifest note。
+- 出图遇到 OpenAI 401 `ip_not_authorized`：OpenAI API key 配了 IP 白名单，当时的出口 IP 不在其中（当天 10:04 cron 跑通说明出口 IP 随后变化）。临时按项目既有 Gemini 配置用 `gemini-3.1-flash-image-preview` 出图成功。
+- 用户修复 OpenAI IP 白名单后，用默认 `gpt-image-2.6-sunburst` 按同一 prompt 重新出图成功，替换归档图、重推 Pi 并重建 preview，本 period 最终产物为 sunburst 版本。
+
 ### 2026-11-10
 
 - 默认出图模型从 `gpt-image-2.5-sunburst` 升到 `gpt-image-2.6-sunburst`（2026-11-04 发布，同 token 单价、更快）：内嵌 imagegen core 加 2.6 两个别名，`.env.example`、rfc、skill 文档同步。quality 默认 medium 不变（2.6 不支持 xhigh/max，本项目不用）。
@@ -112,6 +126,8 @@
 
 ## Lessons Learned
 
+- 导出里的 `## User` 不等于人说的话。自动化会话也不能整场丢：用户会直接在失败诊断、巡检、终审会话里接着说话，这些恰好是好素材。新增定时任务时，把标题开头补进 `.env` 的 title regex；素材突然变大时先看 manifest 的 `count` / `excluded`。
+
 - Archives can expose `sync_diary_sessions.sh` for a bounded recent-session refresh. If it fails or times out, the diary keeps using the available archive and records the degraded refresh in the run manifest instead of retrying the full export. Archives without the new entrypoint retain the legacy sync behavior.
 
 - HTTP 客户端超时限制连接与读写等阶段的等待，并非整次调用的严格墙钟截止。退避等待与重复合成同样占用时间，仍需保留外层保护。120 秒是参考近期 11 次成功合成（24–59 秒）设定的初始经验阈值，后续配合阶段耗时日志调整；不要让内层单次等待超过外层总预算。
@@ -133,4 +149,5 @@
 - scene prompt 是必须可单独 inspect/重放的中间产物，要和图一起归档——调风格、重试、审计都依赖它。
 - 风格选型样本在 workspace `tmp/ambient_eink_art/`（tmp 随时可能清，正式选定后要把风格描述固化进 config，不要依赖 tmp 里的文件长期存在）。
 - 定时视觉日记依赖 AI sessions 时，导出刷新必须属于 e-ink pipeline 自己的前置步骤，而不能只依赖每日 cron；两小时窗口对新鲜度的要求高于每日索引任务。
+- OpenAI API key 若配置了 IP 白名单，ISP 出口 IP 变化（动态分配）会导致出图 401 `ip_not_authorized`，且 cron 会持续失败。诊断时先区分 key 无效（`invalid_api_key`）与 IP 被拒（`ip_not_authorized`）：用 `op read <ref>` 取真 key 打免费端点 `/v1/models` 即可判定。临时出路是同 `.env` 里已配置的 Gemini 出图（`eink-diary-image -m gemini-flash`），画面风格与 gpt-image sunburst 会有差异但管线兼容。
 - `FALLBACK` 不能只看主题数量。高信号但多线程的窗口仍然适合画单一瞬间；fallback 应保留给几乎没有主动行为、只有自动通知、或全是无上下文测试句的窗口。AI 判断链路必须落 debug log，否则事后只能从最终图反推原因。
