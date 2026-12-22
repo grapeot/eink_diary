@@ -8,6 +8,13 @@ export 改动）。本源用 frontmatter 的 `date` + turn 的 `HH:MM` 组合出
 
 向后兼容：旧格式 `## User`（无时间戳）的 turn 没有精确时间，按"当天背景"处理——
 仅当窗口右端落在该 session 当天时纳入，时间戳记为窗口右端。
+
+只留人说的话：导出的 "User" turn 里混有大量程序发的内容，按三层剔除——
+1. 子 agent 会话（标题以 `(@xxx subagent)` 结尾）整场跳过；
+2. 标题匹配 automated_title_regex 的会话，首条 User turn 是任务提示词，跳过；
+   后续 turn 保留，因为人会直接在自动化会话里接着说话；
+3. 工具自动注入的 turn（后台任务回执、压缩摘要等）以及匹配
+   automated_turn_regex 的 turn（任务反复发送的提示词）一律跳过。
 """
 
 from __future__ import annotations
@@ -28,6 +35,16 @@ _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 # 可选时间戳的 turn 标题：## User / ## User [09:15]
 _TURN_RE = re.compile(
     r"^## (User|Assistant)(?: \[(\d{2}):(\d{2})\])?\s*$", re.MULTILINE
+)
+_SUBAGENT_TITLE_RE = re.compile(r"\(@[^()]*\bsubagent\)\s*$")
+# 各 AI 工具自己写进 User 角色的内容，不是人打的字。
+_INJECTED_TURN_RE = re.compile(
+    r"<task[ >]|<task-notification>|<system-reminder>"
+    r"|<local-command-|<command-(?:name|message)>"
+    r"|\[Image: (?:original|source)|\[Request interrupted by user|\[Cross-session "
+    r"|This session is being continued from a previous conversation"
+    r"|Base directory for this skill: "
+    r"|Continue if you have next steps, or stop and ask for clarification"
 )
 logger = logging.getLogger(__name__)
 
@@ -145,12 +162,45 @@ def _iter_user_turns(text: str):
             yield None, None, body
 
 
+def _compile_rule(name: str, pattern: str | None) -> re.Pattern[str] | None:
+    """编译用户配置的剔除规则；写错时报出变量名，而不是悄悄删掉人说的话。"""
+    if not pattern:
+        return None
+    try:
+        rule = re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"{name} 不是合法的正则：{exc}") from exc
+    if rule.match(""):
+        raise ValueError(f"{name} 会匹配所有内容，检查是否有多余的 '|'")
+    return rule
+
+
 class AiSessionsSource(Source):
     name = "ai_sessions"
 
-    def __init__(self, repo_dir: str | None, max_chars_per_turn: int = 280):
+    def __init__(
+        self,
+        repo_dir: str | None,
+        max_chars_per_turn: int = 280,
+        automated_title_regex: str | None = None,
+        automated_turn_regex: str | None = None,
+    ):
         self.repo_dir = repo_dir
         self.max_chars = max_chars_per_turn
+        self._automated_title = _compile_rule(
+            "DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX", automated_title_regex
+        )
+        self._automated_turn = _compile_rule(
+            "DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX", automated_turn_regex
+        )
+
+    def _is_automated_turn(self, title: str, index: int, body: str) -> bool:
+        """这条 User turn 是不是程序发的（index 是它在会话内的序号）。"""
+        if _SUBAGENT_TITLE_RE.search(title) or _INJECTED_TURN_RE.match(body):
+            return True
+        if index == 0 and self._automated_title and self._automated_title.match(title):
+            return True
+        return bool(self._automated_turn and self._automated_turn.match(body))
 
     def _session_files(self) -> list[str]:
         if not self.repo_dir:
@@ -174,6 +224,7 @@ class AiSessionsSource(Source):
             return self._unavailable(f"未在 {self.repo_dir} 找到导出的 session markdown")
 
         snippets: list[ContextSnippet] = []
+        excluded = 0
         for path in files:
             try:
                 with open(path, encoding="utf-8") as fh:
@@ -187,8 +238,9 @@ class AiSessionsSource(Source):
             except ValueError:
                 continue
             source_tag = fm.get("source", "ai")
+            title = fm.get("title", "")
 
-            for hour, minute, body in _iter_user_turns(text):
+            for index, (hour, minute, body) in enumerate(_iter_user_turns(text)):
                 # 只接受有精确时间戳的 turn。无时间戳的（旧格式 / 未补时间戳的导出）
                 # 直接丢弃——"瞬间"要求精确时序，拿不到精确时间的内容不能进窗口。
                 # （早期"当天背景"兜底被证明有毒：把一大坨无时间戳内容全灌进每个窗口、
@@ -200,6 +252,9 @@ class AiSessionsSource(Source):
                 )
                 if not (start <= ts <= end):
                     continue
+                if self._is_automated_turn(title, index, body):
+                    excluded += 1
+                    continue
                 snippets.append(
                     ContextSnippet(
                         timestamp=ts, text=self._clip(body), label=source_tag
@@ -207,4 +262,6 @@ class AiSessionsSource(Source):
                 )
 
         snippets.sort(key=lambda s: s.timestamp)
-        return self._ok(snippets)
+        result = self._ok(snippets)
+        result.excluded = excluded
+        return result

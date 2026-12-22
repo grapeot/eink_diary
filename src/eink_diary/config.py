@@ -24,6 +24,8 @@ class Config:
     # 各源的关键配置。为 None 表示该源未配置 → 自动跳过，不采集。
     wechat_msg_dir: str | None = None          # 微信已解密 DB 目录（含 Multi/MSG*.db）
     ai_sessions_repo: str | None = None         # ai_sessions 导出脚本所在目录
+    ai_sessions_automated_title_regex: str | None = None  # 自动化会话的标题（只剔除首条提示词）
+    ai_sessions_automated_turn_regex: str | None = None   # 自动化任务反复发送的提示词开头
     resend_skill_dir: str | None = None         # resend skill 项目目录（用于 op run）
     resend_configured: bool = False             # 是否具备 Resend 凭证条件
 
@@ -42,6 +44,12 @@ class Config:
             window_minutes=window,
             wechat_msg_dir=os.environ.get("DIARY_WECHAT_MSG_DIR") or None,
             ai_sessions_repo=os.environ.get("DIARY_AI_SESSIONS_REPO") or None,
+            ai_sessions_automated_title_regex=(
+                os.environ.get("DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX") or None
+            ),
+            ai_sessions_automated_turn_regex=(
+                os.environ.get("DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX") or None
+            ),
             resend_skill_dir=resend_dir,
             resend_configured=resend_has_cred and resend_dir is not None,
         )

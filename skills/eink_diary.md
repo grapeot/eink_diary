@@ -82,6 +82,15 @@ LLM 后端 provider 无关，由 `.env` 三个变量驱动（换 provider 只改
 
 四个示例（GPT-5.5 / 远程 DeepSeek / 本地 DS-V4 / 自托管 Qwen 27B）见 `.env.example`。本地 DS-V4 是 `adhoc_jobs/ds4` 的 always-on 服务（openai-compatible，端口 8001，model `deepseek-v4-flash`）。2026-09 起默认后端为自托管 Qwen 3.8 27B（SGLang，reasoning 模型，thinking 默认开；synthesize 已带空 content 守卫）。
 
+## AI sessions 的自动化内容过滤
+
+素材只留人说的话。内置规则跳过子 agent 会话和工具自动注入的消息；具体任务由 `.env` 的两个正则配置（都从开头匹配）：
+
+- `DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX`：会话标题。命中后只去掉首条提示词，用户后来在会话里说的话保留。
+- `DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX`：消息正文。用于同一会话里反复发送的提示词。
+
+新增定时任务后，把它的标题开头补进第一个正则。剔除条数见 manifest 里 `ai_sessions` 的 `excluded`。
+
 ## eink-diary run（one-shot，供 crontab）
 
 把整条管线串成一条命令，crontab 每两小时调一次：

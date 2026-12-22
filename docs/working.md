@@ -2,6 +2,14 @@
 
 ## Changelog
 
+### 2026-12-22
+
+- AI sessions 源只留人说的话。此前子 agent 分片、定时任务提示词、后台任务回执全部以 User turn 进入素材，抽查 50 小时窗口 17,154 条里只有 115 条不是自动化内容。
+- 三层规则：子 agent 会话整场跳过；标题命中 `DIARY_AI_SESSIONS_AUTOMATED_TITLE_REGEX` 的会话只去掉首条提示词，保留人后来插入的话；工具注入的 turn 和命中 `DIARY_AI_SESSIONS_AUTOMATED_TURN_REGEX` 的 turn 跳过。通用形态写在代码里，具体任务名放 `.env`。
+- manifest 的 sources 增加 `excluded`，记录窗口内剔除条数。
+- 规则写错（非法正则，或多余的 `|` 导致匹配所有内容）时直接报错并指出变量名。
+- 验证：全套测试通过；真实窗口 12-21 12:00–14:00 从 276 条降到 8 条，judge LLM 正常产出单一瞬间画面描述（未出图、未推屏）。
+
 ### 2026-11-10
 
 - 默认出图模型从 `gpt-image-2.5-sunburst` 升到 `gpt-image-2.6-sunburst`（2026-11-04 发布，同 token 单价、更快）：内嵌 imagegen core 加 2.6 两个别名，`.env.example`、rfc、skill 文档同步。quality 默认 medium 不变（2.6 不支持 xhigh/max，本项目不用）。
@@ -111,6 +119,8 @@
   3. 端到端：自动走 FALLBACK→全天采集→collage→出图→旋转180→推 Pi，屏成功刷新。
 
 ## Lessons Learned
+
+- 导出里的 `## User` 不等于人说的话。自动化会话也不能整场丢：用户会直接在失败诊断、巡检、终审会话里接着说话，这些恰好是好素材。新增定时任务时，把标题开头补进 `.env` 的 title regex；素材突然变大时先看 manifest 的 `count` / `excluded`。
 
 - Archives can expose `sync_diary_sessions.sh` for a bounded recent-session refresh. If it fails or times out, the diary keeps using the available archive and records the degraded refresh in the run manifest instead of retrying the full export. Archives without the new entrypoint retain the legacy sync behavior.
 
